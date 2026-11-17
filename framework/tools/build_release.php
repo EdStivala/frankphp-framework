@@ -61,7 +61,6 @@ $config = [
 		'dist',
 		'releases',
 		'tools',
-		'tests',
 		'storage/logs',
 		'storage/cache',
 	],

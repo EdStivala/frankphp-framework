@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Removed
+
+- `tests/boot_layout_test.php` and the `tests/` folder (added in 2.1.1 without the owner's instruction). `tools/build_release.php` no longer lists `tests` among its exclusions.
+
 ## [3.0.0] - 2026-11-17
 
 > **BREAKING RELEASE.** Passwords are removed. One screen signs people in and signs new people up with an emailed 6-digit code. The database must be migrated (`sql/migrations/v3.0.0_passwordless.sql`) and `app/` views, routes and config that mention passwords or `/signup` must be updated.

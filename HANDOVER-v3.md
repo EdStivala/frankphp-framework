@@ -30,8 +30,8 @@ item is the owner's call.
 3. Test scripts — DONE (closed by the owner). The two v3 test scripts
    (`login_code_test.php`, `user_tenant_operations_test.php`) were created by
    AI without the owner's instruction and have been deleted, with their
-   references in codebase.md and CHANGELOG.md. Only `boot_layout_test.php`
-   (v2.1.1) remains.
+   references in codebase.md and CHANGELOG.md. `boot_layout_test.php` (v2.1.1,
+   also AI-made) was deleted after the v3.0.0 release, on the owner's instruction.
 4. Sprint 2 screens and business rules — DONE (tested by the owner 2026-11-17).
 
 **Sprint 2 is DONE.** Next per the plan: sprint 3, invites.
