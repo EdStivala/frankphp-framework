@@ -1,10 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [3.0.1] - 2026-12-09
+
+### Human-readable summary
+
+FrankPHP 3.0.1 makes `users.accessed_at` show when a person last used the app, not just when they last signed in. Because sessions last 28 days, people rarely sign in, so the old value fell far behind real use. The value is now refreshed while the person uses the app, at most once an hour, and never while a platform user is acting as a tenant owner. There are no database, route or breaking changes.
+
+### Added
+
+- `Versions/FrankPHP_v3.0.1_upgrade_notes.md`.
+- `codebase.md` §17 "Releasing FrankPHP (maintainer only)": the files involved and the release steps in order (version and changelog, codebase header, upgrade notes and migration, manifest, build, inspect, commit and tag, publish, verify). Moved here from the user docs site, where it no longer appears.
+
+### Changed
+
+- `users.accessed_at` now records the user's last access, not only their last sign-in. `AuthMiddleware` calls `UserService::recordLogin()` on logged-in requests, at most once an hour (it passes the stored `accessed_at`, and nothing is written while that is less than an hour old). It is not written during support access (`Session::supportAccess()`), so a platform user acting as a tenant owner changes neither person's `accessed_at`. Sign-in still always writes it. API-key requests do not.
+- `UserService::recordLogin()` takes an optional third argument, `?string $lastAccessedAt = null`. Existing calls are unchanged.
 
 ### Removed
 
 - `tests/boot_layout_test.php` and the `tests/` folder (added in 2.1.1 without the owner's instruction). `tools/build_release.php` no longer lists `tests` among its exclusions.
+
+### Upgrade notes
+
+1. Replace `framework/` as usual. No database migration and no app changes are needed.
+2. Existing `accessed_at` values hold each person's last sign-in until they next use the app.
+3. Screens that show `accessed_at` (the starter app's User Screen labels it "last login") now show last use. Change the wording in your own views if you want it to match.
 
 ## [3.0.0] - 2026-11-17
 

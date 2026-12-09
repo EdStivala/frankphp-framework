@@ -37,6 +37,9 @@ class AuthMiddleware implements MiddlewareInterface
             http_response_code(403);
             return;
         }
+        if (!\Frank\Core\Session::supportAccess()) {
+            (new \Frank\Services\UserService())->recordLogin((int) $user['id'], (int) $user['tenant_id'], $user['accessed_at']);
+        }
         $request->user = $user;
         return $next($request);
     }

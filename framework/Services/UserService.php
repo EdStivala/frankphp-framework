@@ -34,25 +34,35 @@ class UserService
     }
 
     // ----------------------------------------------------------------
-    // Login tracking
+    // Last access tracking
     // ----------------------------------------------------------------
 
     /**
-     * Record a successful login for a user.
+     * Record that a user accessed the system (users.accessed_at).
      *
-     * Called by AuthController immediately after session is established.
-     * Sets accessed_at only; a login is not a change to the user's profile,
+     * Called by AuthController at sign-in, and by AuthMiddleware on every
+     * logged-in request except during support access. AuthMiddleware passes
+     * the stored accessed_at as $lastAccessedAt: when it is less than an hour
+     * old nothing is written, so a page load does not write every time.
+     * Without $lastAccessedAt (sign-in) the write always happens.
+     *
+     * Sets accessed_at only; an access is not a change to the user's profile,
      * so updated_at is not changed. Uses the methods User inherits from
-     * BaseModel: find() (tenant-scoped) then save(). Clock::nowUtcString()
-     * is computed here (Service layer) — the model never calls Clock.
+     * BaseModel: find() (tenant-scoped) then save(). Clock is called here
+     * (Service layer) — the model never calls Clock.
      *
-     * @param int $userId
-     * @param int $tenantId
-     * @return bool  False signals a DB error; caller should treat as a
-     *               system fault and may choose to abort the login.
+     * @param int         $userId
+     * @param int         $tenantId
+     * @param string|null $lastAccessedAt  Stored accessed_at (UTC), if known
+     * @return bool  True when written or skipped; false when the user was
+     *               not found in the tenant or the save failed.
      */
-    public function recordLogin(int $userId, int $tenantId): bool
+    public function recordLogin(int $userId, int $tenantId, ?string $lastAccessedAt = null): bool
     {
+        if ($lastAccessedAt !== null && $lastAccessedAt >= Clock::utcOffsetString('-1 hour')) {
+            return true;
+        }
+
         $user = User::find($userId, $tenantId);
         if ($user === null) {
             return false;

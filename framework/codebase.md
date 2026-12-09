@@ -9,8 +9,8 @@
 > 
 > *"I am using FrankPHP. Based on this CODEBASE.md, help me scaffold a new Controller for [Your Feature] that handles [X] and uses the [Y] middleware. Ensure it follows the hydration and response patterns defined in the core."*
 
-> Framework version: 3.0.0
-> Last updated: 2026/11/17
+> Framework version: 3.0.1
+> Last updated: 2026/12/09
 > 
 > **How to use this file:** Paste it at the start of any Claude conversation before describing your task.
 > Add your application-specific section at the bottom as you build. Keep it accurate — Claude trusts this document.
@@ -236,7 +236,7 @@ A missing `app/bootstrap.php` is a fatal boot error by design — there is no sh
 
 **Middleware execution order for a standard tenant route `[$tm, $auth]`:**
 1. `TenantMiddleware` — resolves `{tenant_id}` from route params, loads tenant row, sets `$request->tenant`
-2. `AuthMiddleware` — starts the session (`Session::start()`), checks `$_SESSION['user_id']`, loads user row, validates user belongs to tenant, sets `$request->user`
+2. `AuthMiddleware` — starts the session (`Session::start()`), checks `$_SESSION['user_id']`, loads user row, validates user belongs to tenant, records last access (`UserService::recordLogin()`, at most hourly, not during support access), sets `$request->user`
 3. Controller method executes
 
 **If any middleware fails:** it calls `Response::redirect()` or `http_response_code()` and returns without calling `$next` — the pipeline stops.
@@ -890,7 +890,8 @@ When building or reviewing FrankPHP code:
 2. Redirects to `/login?next={current_url}` if `user_id` not in session
 3. Loads user via `User::findById()`
 4. If route has `{tenant_id}` param, verifies `user.tenant_id === route tenant_id` — returns 403 if mismatch
-5. Sets `$request->user` (array)
+5. Records last access, unless `Session::supportAccess()`: `UserService::recordLogin(id, tenant_id, accessed_at)` writes `accessed_at` only when the stored value is more than an hour old, so a page load does not write every time
+6. Sets `$request->user` (array)
 
 **TenantMiddleware** resolves before AuthMiddleware in the stack:
 1. Reads `{tenant_id}` from route params — redirects to `/logout` if missing
@@ -909,7 +910,7 @@ When building or reviewing FrankPHP code:
    - **Unknown email:** inside one `Database::transaction()`, `SignupTenantResolver` places the user (framework default: **creates a new tenant and the user becomes its `owner`**, name derived from the email — §16.9) and the user row is inserted, then the person is logged in. There is no "create an account?" step. The platform owner is alerted (`sendPlatformOwnerSignupAlert`).
    - **Terms (only when `signup.require_terms` is on):** an *unknown* email that has verified its code is sent to `GET/POST /login/terms` first; nothing is created until they accept. The "verified, awaiting terms" state is `$_SESSION['login_terms']` and expires after 15 minutes. Existing users never see this step; with the flag off there is no such step.
 3. `POST /login/resend` — a new code for the address in the session. It counts toward the limit and cancels earlier unused codes, exactly like step 1. The resend form is its own `<form>`, never nested inside the verify form.
-4. **On success** (`AuthController::completeLogin()`): `session_regenerate_id(true)`, `$_SESSION['user_id']` set, `UserService::recordLogin()` writes the UTC login timestamp via Clock (a failure is logged and does not block the person — the code is already spent), redirect to `/tenant/{tenant_id}/dashboard`.
+4. **On success** (`AuthController::completeLogin()`): `session_regenerate_id(true)`, `$_SESSION['user_id']` set, `UserService::recordLogin()` writes `accessed_at` (UTC, via Clock) — a sign-in always counts as an access (a failure is logged and does not block the person — the code is already spent), redirect to `/tenant/{tenant_id}/dashboard`.
 5. **Rate limit:** at most **5 code requests per hour per IP address** (requests and resends together; one `login_codes` row per request). The over-limit response re-renders `/login` with "Too many requests. Please try again later." and no email is sent.
 6. **CSRF:** every POST form in this flow carries a hidden `csrf_token` (the partial `Views/partials/csrf-field.php`, which calls `Session::csrfToken()`); the controller checks it with `Session::csrfValid($data)`. A mismatch re-renders the screen with "Invalid request. Please try again." `Session` is the one place the token is made and checked — every framework and template controller uses it (v3.0.0).
 
@@ -925,7 +926,7 @@ When building or reviewing FrankPHP code:
 
 - `POST /tenant/{tenant_id}/support/start` (`supportStart`, field `target_tenant_id`, CSRF-checked): `UserService::ownerForSupportAccess()` refuses anyone who is not `platform` and a tenant with no owner, and finds the owner with the inherited, tenant-scoped `User::where()`. The platform user's own `user_id` and `tenant_id` are kept in `$_SESSION['support']`, `user_id` becomes the owner's, and the person lands on the owner's dashboard. From then on they are the owner in every respect (`AuthMiddleware` is unchanged: the user really is the owner), including everything the owner may do.
 - `POST /tenant/{tenant_id}/support/stop` (`supportStop`, CSRF-checked) — the Release Tenant button: `UserService::platformUserForSupportReturn()` re-reads the kept user with the inherited, tenant-scoped `User::find()` and checks they are still `platform`; `user_id` becomes theirs again and `support` is cleared, landing on their own dashboard. If they are no longer a `platform` user the session is destroyed and they go to `/login`.
-- **No record.** Neither step calls `UserService::recordLogin()`, so the owner's (and the platform user's) `accessed_at` is untouched. Nothing is written to the database.
+- **No record.** Neither step calls `UserService::recordLogin()`, and `AuthMiddleware` does not record access while `Session::supportAccess()` is true, so the owner's (and the platform user's) `accessed_at` is untouched for the whole support session. Nothing is written to the database.
 - Every refusal (bad CSRF token, not `platform`, no owner, no support session) redirects to the person's own dashboard with `?error=forbidden` (the §11 convention).
 - Every change of signed-in person — each sign-in, support start and stop — goes through one private helper, `AuthController::switchSessionUser()` (new session id, in-flight sign-in keys cleared, `support` set or cleared). Any normal sign-in therefore ends support access.
 - `Session::supportAccess()` is true while `support` is set. The template app's layout and top bar call it: the whole top bar turns red (`.topbar--support`, `app-header.css`) and shows a Release Tenant button and an "Acting as Tenant Owner" chip, centred. The Capture Tenant button is on the template's Edit Tenant screen (platform only). These screens are app-owned; the framework supplies the two routes, the two `UserService` operations and `Session::supportAccess()`.
@@ -1234,7 +1235,7 @@ MYAPP.md exists precisely to eliminate guessing. If it is incomplete, the right 
 | timezone | varchar(100) | nullable — inherits from tenant if null |
 | created_at | datetime NOT NULL | UTC |
 | updated_at | datetime | nullable UTC |
-| accessed_at | datetime | nullable UTC — last successful login, written by UserService::recordLogin() via the inherited `find()` / `save()` (every sign-in, including the one that creates the account); a login does not change `updated_at` |
+| accessed_at | datetime | nullable UTC — last access, written by UserService::recordLogin() via the inherited `find()` / `save()`: at every sign-in (including the one that creates the account), and by `AuthMiddleware` on logged-in requests at most once an hour; never during support access, and not by API-key requests. An access does not change `updated_at` |
 | terms_accepted_at | datetime | nullable UTC — *v2.1.0.* When the person accepted Terms & Conditions on the terms step (`Clock::nowUtcString()`; v3.0.0 — before v3.0.0 it was the sign-up step-1 time). NULL = not recorded (feature off, or pre-2.1 user). Never backfilled. §16.9 |
 | terms_version | varchar(50) | nullable — *v2.1.0.* `signup.terms_version` in force at acceptance. §16.9 |
 
@@ -1343,7 +1344,7 @@ These services are framework-owned and registered in the container by `framework
 | `InviteService` | singleton | `EmailService`, `AccountService`, `TenantService`, `User` model, `$config['signup']` | *v3.0.0.* Invites — see §16.11 for the rules. `createInvite(email, tenantId, kind, invitedByUserId)` (failure types `validation`, `account_exists`, `invite_open`, `email_failed`, `system`; saves the invite and sends the email in one transaction; the token is never returned), `findOpenInvite(tenantId, token)` (`invite_unusable` or data `invite_id`, `tenant_id`, `email`), `acceptInvite(tenantId, inviteId, accepted)` (`invite_unusable`, `terms_required`, `account_exists`, `system`, or `AccountService` success data), `termsRequired()`. Constants `KIND_JOIN_TENANT`, `KIND_NEW_TENANT`. Owns every Clock call for invites. Constructor: `(emailService, accountService, tenantService, userModel = null, requireTerms = false, termsVersion = null, expiryDays = 7)`. |
 | `GoogleSignInService` | bind | `$config['oauth']['google']`, `Url::baseUrl()` | *v3.0.0.* "Continue with Google" without outside libraries. Constructor `(clientId, clientSecret, redirectUri)`. `authorizationRequest()` → `['url', 'state', 'nonce']` (32-character random state and nonce; `scope=openid email`). `exchangeCode(code, expectedNonce)` → success data `email` (normalised by `EmailAddress`); failure `system` with no message (the caller shows its own) when the exchange or any token check fails, or `validation` "Google did not confirm this email address." when `email_verified` is not true. Token endpoint call by curl, 10-second limit, failures logged with `error_log`. Uses `Clock` for the expiry check. §11 |
 | `SignupTenantResolver` | singleton | `TenantService` (default impl) | *v2.1.0.* Interface: `resolve(email, name): array{tenant_id, role, tenant_name?}`, called inside the account-creation transaction. Default `CreateTenantForSignup` — creates a tenant via `TenantNameGenerator` + `TenantService::create()` and returns role `owner`. Apps replace via `$container->override()`. §16.9 |
-| `UserService` | singleton | `User` model | Introduced v1.3.2. Owns business logic for the user record: `recordLogin(userId, tenantId)`, `saveSettings(userId, tenantId, data)`, and *(v3.0.0)* `deleteUser(tenantId, targetUserId)` and `changeRole(tenantId, targetUserId, newRole)` — see §16.10 — and, for support access (§11), `ownerForSupportAccess(actingUser, tenantId)` (`forbidden` unless `platform`, `not_found` when the tenant has no owner; success data `user_id`, `tenant_id`) and `platformUserForSupportReturn(userId, tenantId)` (`forbidden` unless still `platform` in that tenant). Neither writes anything. Owns allowlist and null-coercion for user preferences; `saveSettings` allows `name` (v3.0.0) and `timezone` — never `email`. Computes timestamps via Clock and passes them to the User model. |
+| `UserService` | singleton | `User` model | Introduced v1.3.2. Owns business logic for the user record: `recordLogin(userId, tenantId, lastAccessedAt = null)` (sets `accessed_at`; skips the write when `lastAccessedAt` is less than an hour old — §11 AuthMiddleware), `saveSettings(userId, tenantId, data)`, and *(v3.0.0)* `deleteUser(tenantId, targetUserId)` and `changeRole(tenantId, targetUserId, newRole)` — see §16.10 — and, for support access (§11), `ownerForSupportAccess(actingUser, tenantId)` (`forbidden` unless `platform`, `not_found` when the tenant has no owner; success data `user_id`, `tenant_id`) and `platformUserForSupportReturn(userId, tenantId)` (`forbidden` unless still `platform` in that tenant). Neither writes anything. Owns allowlist and null-coercion for user preferences; `saveSettings` allows `name` (v3.0.0) and `timezone` — never `email`. Computes timestamps via Clock and passes them to the User model. |
 | `TenantService` | singleton | `Tenant` model | Introduced v1.3.2. Owns business logic for the tenant record: `saveSettings(tenantId, data)`, `create(name, baseSlug, companyEmail): int` *(v2.1.0 — owns slug uniqueness: suffixes `-2`, `-3`… with the UNIQUE index as final guard and retry on collision; safe inside a transaction)*, `deleteTenant(actingUser, tenantId)` *(v3.0.0 — the tenant's owner or a `platform` user, see §16.10)*. Owns allowlist and null-coercion for tenant settings. Computes timestamps via Clock and passes them to the Tenant model. |
 | `JoinTenantAsUser` | not in container | none | *v3.0.0.* `SignupTenantResolver` for an owner's invite: `new JoinTenantAsUser(tenantId)` → `resolve()` returns `['tenant_id' => tenantId, 'role' => 'user']`. Writes nothing. Constructed by `InviteService::acceptInvite()`. |
 | `TenantNameGenerator` | not in container | none | *v2.1.0.* Pure helper (no DB, no Clock), constructed by `CreateTenantForSignup`. `fromEmail(email): array{name, slug}` — business domain → organisation name (`jane@acme-corp.com` → `Acme Corp` / `acme-corp`; two-part suffixes like `co.uk` handled); free-mail domain (`FREE_MAIL_DOMAINS`, extendable via constructor) → `"<Name>'s Workspace"`. `slugify()` is public static. Slug uniqueness is not its job. |
@@ -1595,3 +1596,45 @@ Sign-up from `/login` is unchanged: a new tenant and owner.
 **Not included:** cleaning up expired invites, cancelling an invite, a list of sent invites, and a record of who invited whom after acceptance (the invite row is deleted). If someone already signed in opens an invite for a different address and presses the button, they are signed in as the new account.
 
 **Template app (app-owned):** the Invite button on the Users screen's Total Users card opens a modal (`users/management-dashboard.php`) posting to `UserAdminController@sendInvite` (§16.10); results use the screen's standard banner (`?success=invited`, `?error=invalid_email|account_exists|invite_open|invite_email_failed|invite_failed|invalid_request`). Views `auth/invite-welcome.php` (button "Let me see") and `auth/invite-expired.php`.
+
+---
+
+## 17. Releasing FrankPHP (maintainer only)
+
+> **For the FrankPHP maintainer, not for application work.** Developers building on FrankPHP never run these steps; they only download the result. An AI agent working on an application must not version, package or release `framework/`.
+
+Releases are published on GitHub (`github.com/EdStivala/frankphp-framework`) from `main`. Every release offers two downloads:
+
+| Download | Contains | Used for |
+|---|---|---|
+| **Source code** zip / tarball (GitHub adds it automatically) | `framework/` and `app/` | New installs |
+| `frankphp-X.Y.Z.zip` (built by `tools/build_release.php`, attached by hand) | `framework/` only | Updating an existing install: replace `framework/`, leave `app/` alone |
+
+### 17.1 The files involved
+
+All inside `framework/`:
+
+| File | Role |
+|---|---|
+| `VERSION` | The version number only, plain text. The single source of truth: both tools read it. |
+| `CHANGELOG.md` | The human-readable record. Small changes collect under `## [Unreleased]` and fold into the next release. |
+| `codebase.md` | Header `Framework version` and `Last updated` are bumped with every release. |
+| `RELEASE_MANIFEST.json` | Machine-readable record drafted by `tools/generate_release_manifest.php`: `version`, `release_date`, `summary`, `previous_version`, `changes`, `route_changes`, `database_changes`, `breaking_changes`, `ai_notes`, `manual_review_required`, `generator`. |
+| `releases/{version}/` | Snapshot written by the manifest tool, so the next release can be diffed against it. Committed; excluded from the release zip. |
+| `Versions/FrankPHP_vX.Y.Z_upgrade_notes.md` | The upgrade notes for the release. Shipped in the zip. |
+| `sql/migrations/vX.Y.Z_*.sql` | Only when the release changes the database: hand-run, idempotent (§16.6). Shipped in the zip. |
+| `dist/` | Build output: `dist/frankphp-X.Y.Z/` and `dist/frankphp-X.Y.Z.zip`. Git-ignored. |
+
+### 17.2 The release, in order
+
+1. **Version and changelog.** Set `VERSION` to the new number. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (merging its entries) and write the release entry: a human-readable summary, then Added / Changed / Removed / Fixed, then Upgrade notes.
+2. **codebase.md.** Bump the header `Framework version` and `Last updated`, and make sure every section describes the release.
+3. **Upgrade notes and migration.** Write `Versions/FrankPHP_vX.Y.Z_upgrade_notes.md`. If the database changes, add the migration under `sql/migrations/` and update `schema.core.sql` for fresh installs (§16.6).
+4. **Draft the manifest.** From inside `framework/`: `php tools/generate_release_manifest.php`. On the first run there is no previous snapshot, so it creates the baseline. The output is a draft: always hand-edit `summary`, `breaking_changes` and `ai_notes`; check `changes`, `route_changes` and `database_changes`; leave `version`, `release_date`, `previous_version` and `generator` as generated.
+5. **Build the zip.** From inside `framework/`: `php tools/build_release.php`. It copies release-safe files into `dist/frankphp-X.Y.Z/` and zips them, excluding `releases/`, `tools/`, `dist/`, `.env` files, editor files, logs and caches.
+6. **Inspect the zip.** It must contain `VERSION`, `CHANGELOG.md`, `codebase.md`, `RELEASE_MANIFEST.json`, the release's `Versions/` notes and any `sql/migrations/` script — and no `app/` content and no credentials.
+7. **Commit and tag.** From the project root, commit as `Release vX.Y.Z`, including the `releases/X.Y.Z/` snapshot and the upgrade notes. Create an annotated tag `vX.Y.Z` with the message `FrankPHP vX.Y.Z`. Push `main` and the tag.
+8. **Publish.** Create a GitHub Release named `FrankPHP vX.Y.Z` for the tag, attach `dist/frankphp-X.Y.Z.zip`, and write short release notes in plain language — a human summary, not the full CHANGELOG entry.
+9. **Verify.** On a throwaway copy of a project on the previous version, replace `framework/` with the zip's contents, load the app, and confirm it boots.
+
+Also at each release: check the vendored PHPMailer (`Services/Email/PHPMailer/`) against upstream for security releases (§16.8).
